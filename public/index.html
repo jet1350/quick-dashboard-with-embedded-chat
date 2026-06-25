@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Quick Suite — Embedded Dashboard + Chat (End-to-End Workaround)</title>
+    <!--
+      Official Amazon QuickSight Embedding SDK. QuickChat requires >= 2.11.0.
+      SRI-pinned so a CDN compromise can't swap the script.
+    -->
+    <script
+      src="https://unpkg.com/amazon-quicksight-embedding-sdk@2.11.0/dist/quicksight-embedding-js-sdk.min.js"
+      integrity="sha384-jPrzwrZ/4QWdVnVOb5aHlLJpTICoxDSrKWleocnuYeJ2wYlfl04CP8jFjvvBABpA"
+      crossorigin="anonymous"
+    ></script>
+    <style>
+      :root { --bg: #0f1117; --panel: #1a1d27; --ink: #e7e9ee; --muted: #8b90a0; --accent: #ff9900; --border: #262a37; }
+      * { box-sizing: border-box; }
+      body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--ink); height: 100vh; display: flex; flex-direction: column; }
+      header { padding: 14px 24px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; flex: none; }
+      header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+      header .tags { display: flex; gap: 8px; }
+      header .tag { color: var(--accent); font-size: 11px; border: 1px solid var(--accent); border-radius: 999px; padding: 3px 10px; }
+      /* Resizable two-pane layout. Starts 3/4 dashboard : 1/4 chat; drag the gutter to rebalance. */
+      main { flex: 1; display: grid; grid-template-columns: var(--dash-pct, 75%) 10px minmax(0, 1fr); gap: 0; padding: 12px; min-height: 0; }
+      .gutter { cursor: col-resize; align-self: stretch; display: flex; align-items: center; justify-content: center; }
+      .gutter::before { content: ""; width: 4px; height: 48px; border-radius: 4px; background: var(--border); transition: background .15s; }
+      .gutter:hover::before, body.dragging .gutter::before { background: var(--accent); }
+      /* While dragging, shield the embedded iframes so they don't capture pointer events. */
+      body.dragging { cursor: col-resize; user-select: none; }
+      body.dragging .pane > .body { pointer-events: none; }
+      @media (max-width: 900px) { main { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } .gutter { display: none; } }
+      .pane { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
+      .pane > .label { font-size: 12px; color: var(--muted); padding: 8px 14px; border-bottom: 1px solid var(--border); flex: none; display: flex; justify-content: space-between; }
+      .pane > .body { flex: 1; min-height: 0; }
+      .pane > .body > div { width: 100%; height: 100%; }
+      #status { font-size: 12px; color: var(--muted); padding: 6px 24px; border-top: 1px solid var(--border); flex: none; min-height: 26px; }
+      #status.err { color: #ff6b6b; white-space: pre-wrap; }
+
+      /* Login overlay (AUTH_MODE=demo only). */
+      #login-overlay { display: none; position: fixed; inset: 0; background: rgba(8,10,15,.82); z-index: 10; align-items: center; justify-content: center; }
+      #login-overlay.show { display: flex; }
+      #login-form { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 26px 24px; width: 320px; display: flex; flex-direction: column; gap: 10px; }
+      #login-form h2 { margin: 0; font-size: 17px; }
+      #login-form .hint { margin: 0 0 6px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+      #login-form input { background: var(--bg); color: var(--ink); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; font-size: 14px; }
+      #login-form input:focus { outline: none; border-color: var(--accent); }
+      #login-form button { background: var(--accent); color: #111; border: 0; border-radius: 8px; padding: 10px; font-size: 14px; font-weight: 600; cursor: pointer; margin-top: 4px; }
+      #login-err { color: #ff6b6b; font-size: 12px; margin: 2px 0 0; min-height: 14px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Amazon Quick Suite — End-to-End Embedded Workaround</h1>
+      <div class="tags">
+        <span class="tag">Dashboard embed</span>
+        <span class="tag">QuickChat agent</span>
+      </div>
+    </header>
+
+    <main>
+      <section class="pane">
+        <div class="label"><span>Embedded QuickSight Dashboard</span><span id="dash-meta"></span></div>
+        <div class="body"><div id="dashboard-container"></div></div>
+      </section>
+      <div class="gutter" id="gutter" title="Drag to resize · double-click to reset"></div>
+      <section class="pane">
+        <div class="label"><span>Embedded Chat Agent</span><span>Dashboard Q&amp;A · Scenarios via NL</span></div>
+        <div class="body"><div id="chat-container"></div></div>
+      </section>
+    </main>
+
+    <div id="status">Initializing…</div>
+
+    <!-- Login overlay — shown only when the backend runs with AUTH_MODE=demo. -->
+    <div id="login-overlay">
+      <form id="login-form" autocomplete="off">
+        <h2>Sign in</h2>
+        <p class="hint">Demo auth — each user is mapped to their own QuickSight identity. (Default: demo / demo)</p>
+        <input name="username" placeholder="Username" autocomplete="username" />
+        <input name="password" type="password" placeholder="Password" autocomplete="current-password" />
+        <button type="submit">Sign in</button>
+        <p id="login-err"></p>
+      </form>
+    </div>
+
+    <!-- Resizable split: drag the gutter to rebalance dashboard vs. chat. -->
+    <script>
+      (function () {
+        const main = document.querySelector('main');
+        const gutter = document.getElementById('gutter');
+        const DEFAULT_PCT = 75; // dashboard starts at 3/4
+        const MIN_PCT = 25, MAX_PCT = 85; // keep both panes usable
+        const clamp = (v) => Math.min(MAX_PCT, Math.max(MIN_PCT, v));
+
+        const setPct = (pct) => main.style.setProperty('--dash-pct', clamp(pct) + '%');
+
+        let dragging = false;
+        const onMove = (e) => {
+          if (!dragging) return;
+          const rect = main.getBoundingClientRect();
+          const x = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left - 12; // 12 = main padding
+          setPct((x / (rect.width - 24)) * 100);
+        };
+        const stop = () => {
+          if (!dragging) return;
+          dragging = false;
+          document.body.classList.remove('dragging');
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('touchmove', onMove);
+        };
+        const start = (e) => {
+          dragging = true;
+          document.body.classList.add('dragging');
+          window.addEventListener('mousemove', onMove);
+          window.addEventListener('touchmove', onMove, { passive: true });
+          e.preventDefault();
+        };
+
+        gutter.addEventListener('mousedown', start);
+        gutter.addEventListener('touchstart', start, { passive: false });
+        window.addEventListener('mouseup', stop);
+        window.addEventListener('touchend', stop);
+        gutter.addEventListener('dblclick', () => setPct(DEFAULT_PCT)); // reset to 3:1
+      })();
+    </script>
+
+    <script type="module">
+      const statusEl = document.getElementById('status');
+      const setStatus = (msg, isErr = false) => { statusEl.textContent = msg; statusEl.className = isErr ? 'err' : ''; };
+
+      // Bearer token from the demo login (null when AUTH_MODE=off).
+      let authToken = null;
+
+      async function getJSON(url) {
+        const headers = authToken ? { Authorization: `Bearer ${authToken}` } : {};
+        const res = await fetch(url, { headers });
+        const data = await res.json();
+        if (!res.ok) throw new Error(`${data.error || res.status}: ${data.message || ''}${data.hint ? '\n\nHint: ' + data.hint : ''}`);
+        return data;
+      }
+
+      // Show the login overlay and resolve once a token is obtained.
+      function doLogin() {
+        return new Promise((resolve) => {
+          const overlay = document.getElementById('login-overlay');
+          overlay.classList.add('show');
+          const form = document.getElementById('login-form');
+          const err = document.getElementById('login-err');
+          form.onsubmit = async (e) => {
+            e.preventDefault();
+            err.textContent = '';
+            try {
+              const res = await fetch('/api/login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  username: form.username.value.trim(),
+                  password: form.password.value,
+                }),
+              });
+              const data = await res.json();
+              if (!res.ok) throw new Error(data.message || 'Login failed');
+              authToken = data.token;
+              overlay.classList.remove('show');
+              resolve(data.username);
+            } catch (e2) {
+              err.textContent = e2.message;
+            }
+          };
+        });
+      }
+
+      async function main() {
+        // Gate on auth when the backend requires it.
+        const cfg = await (await fetch('/api/config')).json();
+        if (cfg.authEnabled) {
+          const who = await doLogin();
+          setStatus(`Signed in as ${who}. Loading your personalized embeds…`);
+        }
+
+        const { createEmbeddingContext } = window.QuickSightEmbedding;
+        const ctx = await createEmbeddingContext();
+        const loaded = [];
+
+        // ── Pane 1: Dashboard (skipped gracefully if no QS_DASHBOARD_ID) ──
+        try {
+          const dash = await getJSON('/api/dashboard-url');
+          await ctx.embedDashboard({
+            url: dash.embedUrl,
+            container: '#dashboard-container',
+            height: '100%',
+            width: '100%',
+          });
+          document.getElementById('dash-meta').textContent = dash.dashboardId;
+          loaded.push('dashboard');
+        } catch (e) {
+          document.getElementById('dashboard-container').innerHTML =
+            `<p style="color:#8b90a0;padding:20px;font-size:13px">Dashboard not embedded.<br>${e.message}</p>`;
+        }
+
+        // ── Pane 2: Chat agent ──
+        const chat = await getJSON('/api/embed-url');
+        const contentOptions = {};
+        if (chat.agentArn) contentOptions.fixedAgentArn = chat.agentArn;
+        await ctx.embedQuickChat(
+          { url: chat.embedUrl, container: '#chat-container', height: '100%', width: '100%' },
+          contentOptions,
+        );
+        loaded.push('chat');
+
+        setStatus(`Ready: ${loaded.join(' + ')} embedded. Ask the chat about the dashboard data on the left.`);
+      }
+
+      main().catch((e) => setStatus(`Error: ${e.message}`, true));
+    </script>
+  </body>
+</html>

@@ -1,0 +1,18 @@
+{
+  "name": "quick-suite-embedded-chat-poc",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Minimal proof-of-concept: embed an Amazon Quick Suite unified chat agent into a custom web app via GenerateEmbedUrlForRegisteredUser (QuickChat).",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@aws-sdk/client-quicksight": "^3.700.0",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.2"
+  }
+}
